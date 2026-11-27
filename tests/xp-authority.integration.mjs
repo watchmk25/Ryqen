@@ -29,6 +29,23 @@ function runSqlAsync(sql) {
   })
 }
 
+async function waitForDatabase(timeoutMilliseconds = 120000) {
+  const deadline = Date.now() + timeoutMilliseconds
+  let lastError = null
+  while (Date.now() < deadline) {
+    try {
+      execFileSync('docker', ['exec', 'supabase_db_Ryqen', 'pg_isready', '-U', 'postgres', '-q'], { stdio: 'ignore' })
+      return
+    } catch (error) {
+      lastError = error
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+  }
+  throw new Error(`Local Supabase database did not become ready: ${lastError?.message ?? 'timeout'}`)
+}
+
+if (runLocalIntegration) await waitForDatabase()
+
 test('local Supabase XP authority protects progression and records focus sessions atomically', { skip: !runLocalIntegration }, async () => {
   const userA = '70000000-0000-0000-0000-000000000001'
   const userB = '70000000-0000-0000-0000-000000000002'

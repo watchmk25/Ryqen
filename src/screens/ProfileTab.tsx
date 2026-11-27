@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'react'
-import { View, Text, TextInput, TouchableOpacity, Alert, ScrollView, Image, Modal, StyleSheet, Switch } from 'react-native'
+import { View, Text, TextInput, TouchableOpacity, ScrollView, Image, Modal, StyleSheet, Switch } from 'react-native'
+import { showAlert } from '../lib/alerts'
 import ImageViewer from 'react-native-image-zoom-viewer'
 import * as ImagePicker from 'expo-image-picker'
 import { useAuthStore } from '../store/authStore'
 import { supabase, signOut } from '../lib/supabase'
 import { C, T, d, RANK_COLORS, STAT_COLORS, SKILLS, STAT_GROUPS } from '../constants'
 import { calcStats } from '../utils'
+import { describeAvatarImage } from '../domain/avatarImage'
 import { EditModal, PickerColumn, RecentActivityModal } from '../components'
 import { requestNotificationPermission, scheduleDailyReminder, cancelDailyReminder } from '../utils/notifications'
 import { getOldDateWarningEnabled, setOldDateWarningEnabled } from '../utils/oldDateWarningPreference'
@@ -118,7 +120,7 @@ export function ProfileTab({ character, setCharacter }: ProfileTabProps) {
     if (notificationsEnabled) {
       const granted = await requestNotificationPermission()
       if (!granted) {
-        Alert.alert('Permission needed', 'Enable notifications for Ryqen in your device settings to receive reminders.')
+        showAlert('Permission needed', 'Enable notifications for Ryqen in your device settings to receive reminders.')
         setSaving(false)
         return
       }
@@ -175,14 +177,18 @@ export function ProfileTab({ character, setCharacter }: ProfileTabProps) {
 
   async function pickPhoto() {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync()
-    if (status !== 'granted') { Alert.alert('Permission needed', 'Allow access to your gallery to upload a photo.'); return }
+    if (status !== 'granted') { showAlert('Permission needed', 'Allow access to your gallery to upload a photo.'); return }
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images, allowsEditing: true, aspect: [1, 1], quality: 0.7, base64: true })
     if (result.canceled) return
-    const asset = result.assets[0]; const ext = asset.uri.split('.').pop() || 'jpg'; const path = `${user!.id}/avatar.${ext}`; const base64 = asset.base64!
+    const asset = result.assets[0]
+    if (!asset.base64) { showAlert('Upload failed', "Couldn't read that image. Try another one."); return }
+    const { extension, contentType } = describeAvatarImage(asset)
+    const path = `${user!.id}/avatar.${extension}`
+    const base64 = asset.base64
     const binary = atob(base64); const bytes = new Uint8Array(binary.length)
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    const { error } = await supabase.storage.from('avatars').upload(path, bytes, { upsert: true, contentType: `image/${ext}` })
-    if (error) { Alert.alert('Upload failed', error.message); return }
+    const { error } = await supabase.storage.from('avatars').upload(path, bytes, { upsert: true, contentType })
+    if (error) { showAlert('Upload failed', error.message); return }
     const { data } = supabase.storage.from('avatars').getPublicUrl(path)
     const publicUrl = data.publicUrl + '?t=' + Date.now()
     setPhotoUri(publicUrl)
@@ -202,9 +208,9 @@ export function ProfileTab({ character, setCharacter }: ProfileTabProps) {
   )
 
   const InfoRow = ({ label, value }: { label: string; value: string }) => (
-    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 13, paddingHorizontal: 16 }}>
-      <Text style={T.footnote}>{label}</Text>
-      <Text style={[T.subhead, { color: C.t1 }]}>{value}</Text>
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 13, paddingHorizontal: 16, gap: 12 }}>
+      <Text style={[T.footnote, { flexShrink: 1 }]}>{label}</Text>
+      <Text style={[T.subhead, { color: C.t1, flexShrink: 0 }]}>{value}</Text>
     </View>
   )
 
@@ -344,7 +350,7 @@ export function ProfileTab({ character, setCharacter }: ProfileTabProps) {
       <View style={{ marginHorizontal: 20, marginTop: 32 }}>
         <TouchableOpacity
           style={{ backgroundColor: C.danger + '14', borderRadius: 14, padding: 15, alignItems: 'center' }}
-          onPress={() => Alert.alert('Sign Out', 'Are you sure you want to leave?', [{ text: 'Cancel', style: 'cancel' }, { text: 'Sign Out', style: 'destructive', onPress: () => signOut() }])}
+          onPress={() => showAlert('Sign Out', 'Are you sure you want to leave?', [{ text: 'Cancel', style: 'cancel' }, { text: 'Sign Out', style: 'destructive', onPress: () => signOut() }])}
         >
           <Text style={{ color: C.danger, fontWeight: '600', fontSize: 15 }}>Sign Out</Text>
         </TouchableOpacity>

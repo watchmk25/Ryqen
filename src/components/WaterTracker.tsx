@@ -1,10 +1,12 @@
-import { useState, useEffect, useRef } from 'react'
-import { View, Text, TouchableOpacity, Animated } from 'react-native'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { View, Text, TouchableOpacity, Animated, Platform } from 'react-native'
 import Svg, { Path, Defs, ClipPath, Rect, G } from 'react-native-svg'
 import { Gyroscope } from 'expo-sensors'
 import * as Haptics from 'expo-haptics'
 import { Ionicons } from '@expo/vector-icons'
-import { supabase } from '../lib/supabase'
+import { WaterLogService, type WaterLogOutcome } from '../application/waterLogService'
+import { createSupabaseWaterLogStore } from '../data/supabaseWaterLogStore'
+import { initialWaterTrackerState, waterTrackerReducer } from '../hooks/waterTrackerState'
 import { C, T } from '../constants'
 
 type WaterTrackerProps = { userId: string }
@@ -12,33 +14,35 @@ type WaterTrackerProps = { userId: string }
 const AnimatedRect = Animated.createAnimatedComponent(Rect)
 
 export function WaterTracker({ userId }: WaterTrackerProps) {
-  const [totalMl, setTotalMl] = useState(0)
-  const [goalMl, setGoalMl] = useState(2500)
-  const [loading, setLoading] = useState(false)
-  const [lastLogTime, setLastLogTime] = useState<Date | null>(null)
+  const service = useMemo(() => new WaterLogService(createSupabaseWaterLogStore()), [])
+  const [state, dispatch] = useReducer(waterTrackerReducer, initialWaterTrackerState)
   const [gyroX, setGyroX] = useState(0)
 
   const fillAnim = useRef(new Animated.Value(0)).current
   const waveAnim = useRef(new Animated.Value(0)).current
   const pulseAnim = useRef(new Animated.Value(1)).current
   const gyroSub = useRef<any>(null)
+  const inFlight = useRef(false)
 
   const PRESETS = [150, 250, 350, 500]
-  const pct = Math.min((totalMl / goalMl) * 100, 100)
-  const remaining = Math.max(goalMl - totalMl, 0)
-  const isGoalMet = totalMl >= goalMl
-  const isOverhydrated = totalMl > goalMl * 1.5
+  const totalMl = state.totalMl
+  const totalKnown = totalMl !== null
+  const goalMl = state.goalMl
+  const pct = totalKnown ? Math.min((totalMl / goalMl) * 100, 100) : 0
+  const remaining = totalKnown ? Math.max(goalMl - totalMl, 0) : goalMl
+  const isGoalMet = totalKnown && totalMl >= goalMl
+  const isOverhydrated = totalKnown && totalMl > goalMl * 1.5
+  const lastLogTime = state.lastLogAt ? new Date(state.lastLogAt) : null
   const now = new Date()
   const hoursSinceLog = lastLogTime ? (now.getTime() - lastLogTime.getTime()) / 3600000 : 999
-  const isWarning = !isGoalMet && lastLogTime !== null && hoursSinceLog > 3
-  const isDanger = isOverhydrated || (now.getHours() >= 18 && pct < 50)
+  const isWarning = totalKnown && !isGoalMet && lastLogTime !== null && hoursSinceLog > 3
+  const isDanger = isOverhydrated || (totalKnown && now.getHours() >= 18 && pct < 50)
 
   const waterColor = isOverhydrated ? '#FF453A' : isDanger ? '#FF9F0A' : isWarning ? '#FFD60A' : isGoalMet ? '#30D158' : '#0A84FF'
   const waterColorDim = waterColor + '25'
 
   useEffect(() => {
     loadToday()
-    loadGoal()
     startWaveAnimation()
     startGyroscope()
     return () => {
@@ -47,13 +51,15 @@ export function WaterTracker({ userId }: WaterTrackerProps) {
   }, [])
 
   useEffect(() => {
+    // pct folds in both the total and the goal, so a goal change animates even
+    // when the total does not move.
     Animated.spring(fillAnim, {
       toValue: pct / 100,
       useNativeDriver: false,
       tension: 40,
       friction: 8,
     }).start()
-  }, [totalMl])
+  }, [pct])
 
   useEffect(() => {
     if (isWarning || isDanger) {
@@ -78,63 +84,53 @@ export function WaterTracker({ userId }: WaterTrackerProps) {
   }
 
   function startGyroscope() {
+    // expo-sensors has no gyroscope listener on web; the wave falls back to a static tilt.
+    if (Platform.OS === 'web') return
     Gyroscope.setUpdateInterval(100)
     gyroSub.current = Gyroscope.addListener(({ x }) => {
       setGyroX(prev => prev * 0.7 + x * 0.3)
     })
   }
 
-  async function loadToday() {
-    const today = new Date().toLocaleDateString('en-CA')
-    const { data } = await supabase
-      .from('water_logs')
-      .select('amount_ml, logged_at')
-      .eq('user_id', userId)
-      .eq('date', today)
-      .order('logged_at', { ascending: false })
-    if (data && data.length > 0) {
-      setTotalMl(data.reduce((sum, r) => sum + r.amount_ml, 0))
-      setLastLogTime(new Date(data[0].logged_at))
+  function applyOutcome(outcome: WaterLogOutcome) {
+    dispatch({ type: 'outcome_applied', outcome })
+  }
+
+  async function runOperation(operation: () => Promise<WaterLogOutcome>) {
+    if (inFlight.current) return
+    inFlight.current = true
+    dispatch({ type: 'operation_started' })
+    try {
+      applyOutcome(await operation())
+    } catch {
+      dispatch({ type: 'operation_threw' })
+    } finally {
+      inFlight.current = false
     }
   }
 
-  async function loadGoal() {
-    const { data } = await supabase
-      .from('hunter_profile')
-      .select('weight_kg, activity_level')
-      .eq('user_id', userId)
-      .single()
-    if (data?.weight_kg) {
-      const multiplier = data.activity_level === 'advanced' ? 38 : data.activity_level === 'beginner' ? 30 : 33
-      setGoalMl(Math.round(data.weight_kg * multiplier))
-    }
+  function todayKey() {
+    return new Date().toLocaleDateString('en-CA')
   }
 
-  async function logWater(ml: number) {
-    if (loading) return
-    setLoading(true)
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium)
-    const today = new Date().toLocaleDateString('en-CA')
-    await supabase.from('water_logs').insert({ user_id: userId, amount_ml: ml, date: today })
-    setTotalMl(prev => prev + ml)
-    setLastLogTime(new Date())
-    setLoading(false)
+  function loadToday() {
+    void runOperation(() => service.loadToday(userId, todayKey()))
   }
 
-  async function undoLast() {
-    const today = new Date().toLocaleDateString('en-CA')
-    const { data } = await supabase
-      .from('water_logs')
-      .select('id, amount_ml')
-      .eq('user_id', userId)
-      .eq('date', today)
-      .order('logged_at', { ascending: false })
-      .limit(1)
-    if (data && data.length > 0) {
-      await supabase.from('water_logs').delete().eq('id', data[0].id)
-      setTotalMl(prev => Math.max(prev - data[0].amount_ml, 0))
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
-    }
+  function logWater(ml: number) {
+    void runOperation(async () => {
+      const outcome = await service.addWater(userId, todayKey(), ml)
+      if (outcome.ok && outcome.changed) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium)
+      return outcome
+    })
+  }
+
+  function undoLast() {
+    void runOperation(async () => {
+      const outcome = await service.undoLast(userId, todayKey())
+      if (outcome.ok && outcome.changed) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
+      return outcome
+    })
   }
 
   const gyroOffset = Math.max(Math.min(gyroX * 20, 30), -30)
@@ -143,13 +139,18 @@ export function WaterTracker({ userId }: WaterTrackerProps) {
   const BODY_W = 120
   const BODY_H = 220
 
-  const warningMsg = isOverhydrated
-    ? '⚠ Overhydrated — slow down'
-    : isDanger && now.getHours() >= 18 && pct < 50
-      ? '⚠ Less than half your goal by evening'
-      : isWarning
-        ? `⚠ No water in ${Math.floor(Math.min(hoursSinceLog, 23))}h`
-        : null
+  const warningMsg = !totalKnown
+    ? null
+    : isOverhydrated
+      ? '⚠ Overhydrated — slow down'
+      : isDanger && now.getHours() >= 18 && pct < 50
+        ? '⚠ Less than half your goal by evening'
+        : isWarning
+          ? `⚠ No water in ${Math.floor(Math.min(hoursSinceLog, 23))}h`
+          : null
+
+  const noticeColor = state.notice?.kind === 'notice' ? C.t2 : C.danger
+  const noticeBackground = state.notice?.kind === 'notice' ? C.surface : C.danger + '20'
 
   return (
     <View style={{ marginHorizontal: 20, marginBottom: 8 }}>
@@ -158,9 +159,25 @@ export function WaterTracker({ userId }: WaterTrackerProps) {
           <Ionicons name="water" size={18} color={waterColor} />
           <Text style={[T.subhead, { fontWeight: '600' }]}>Hydration</Text>
         </View>
-        <TouchableOpacity onPress={undoLast}>
-          <Text style={[T.footnote, { color: C.t3 }]}>Undo</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+          <TouchableOpacity
+            onPress={loadToday}
+            disabled={state.pending}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh today's water total"
+            style={{ opacity: state.pending ? 0.4 : 1 }}
+          >
+            <Text style={[T.footnote, { color: C.t3 }]}>{totalKnown ? 'Refresh' : 'Load total'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={undoLast}
+            disabled={state.pending}
+            accessibilityRole="button"
+            style={{ opacity: state.pending ? 0.4 : 1 }}
+          >
+            <Text style={[T.footnote, { color: C.t3 }]}>Undo</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {warningMsg && (
@@ -169,8 +186,19 @@ export function WaterTracker({ userId }: WaterTrackerProps) {
         </Animated.View>
       )}
 
+      {state.notice && (
+        <View
+          accessibilityRole="alert"
+          style={{ backgroundColor: noticeBackground, borderRadius: 10, padding: 10, marginBottom: 12 }}
+        >
+          <Text style={{ fontSize: 13, color: noticeColor, fontWeight: '600', textAlign: 'center' }}>
+            {state.notice.message}
+          </Text>
+        </View>
+      )}
+
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 20, marginBottom: 16 }}>
-        <Animated.View style={{ transform: [{ scale: pulseAnim }] }}>
+        <Animated.View style={{ transform: [{ scale: pulseAnim }], opacity: totalKnown ? 1 : 0.35 }}>
           <Svg width={BODY_W} height={BODY_H} viewBox="0 0 120 220">
             <Defs>
               <ClipPath id="bodyClip">
@@ -298,16 +326,24 @@ export function WaterTracker({ userId }: WaterTrackerProps) {
         <View style={{ flex: 1, gap: 16 }}>
           <View>
             <Text style={{ fontSize: 32, fontWeight: '800', color: waterColor }}>
-              {totalMl >= 1000 ? `${(totalMl / 1000).toFixed(1)}L` : `${totalMl}ml`}
+              {!totalKnown ? '—' : totalMl >= 1000 ? `${(totalMl / 1000).toFixed(1)}L` : `${totalMl}ml`}
             </Text>
-            <Text style={T.footnote}>of {goalMl >= 1000 ? `${(goalMl / 1000).toFixed(1)}L` : `${goalMl}ml`} goal</Text>
+            <Text style={T.footnote}>
+              {totalKnown
+                ? `of ${goalMl >= 1000 ? `${(goalMl / 1000).toFixed(1)}L` : `${goalMl}ml`} goal`
+                : "today's total not loaded"}
+            </Text>
           </View>
 
           <View style={{ gap: 6 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Text style={T.caption1}>{Math.round(pct)}%</Text>
-              <Text style={[T.caption1, { color: waterColor }]}>
-                {isGoalMet ? 'Complete' : `${remaining >= 1000 ? `${(remaining / 1000).toFixed(1)}L` : `${remaining}ml`} left`}
+              <Text style={T.caption1}>{totalKnown ? `${Math.round(pct)}%` : '—'}</Text>
+              <Text style={[T.caption1, { color: totalKnown ? waterColor : C.t2 }]}>
+                {!totalKnown
+                  ? 'Refresh to load'
+                  : isGoalMet
+                    ? 'Complete'
+                    : `${remaining >= 1000 ? `${(remaining / 1000).toFixed(1)}L` : `${remaining}ml`} left`}
               </Text>
             </View>
             <View style={{ height: 4, backgroundColor: C.surface2, borderRadius: 2, overflow: 'hidden' }}>
@@ -328,9 +364,19 @@ export function WaterTracker({ userId }: WaterTrackerProps) {
         {PRESETS.map(ml => (
           <TouchableOpacity
             key={ml}
-            style={{ flex: 1, backgroundColor: C.surface, borderRadius: 12, paddingVertical: 14, alignItems: 'center', gap: 3 }}
             onPress={() => logWater(ml)}
-            disabled={loading}
+            disabled={state.pending}
+            accessibilityRole="button"
+            accessibilityLabel={`Add ${ml} millilitres of water`}
+            style={{
+              flex: 1,
+              backgroundColor: C.surface,
+              borderRadius: 12,
+              paddingVertical: 14,
+              alignItems: 'center',
+              gap: 3,
+              opacity: state.pending ? 0.4 : 1,
+            }}
           >
             <Ionicons name="water-outline" size={16} color={waterColor} />
             <Text style={{ fontSize: 13, fontWeight: '700', color: C.t1 }}>{ml}</Text>

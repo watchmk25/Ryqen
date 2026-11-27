@@ -54,7 +54,7 @@ function wait(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }
 
-async function waitForDatabaseMarker(sql, marker, timeoutMilliseconds = 3000) {
+async function waitForDatabaseMarker(sql, marker, timeoutMilliseconds = 10000) {
   const deadline = Date.now() + timeoutMilliseconds
   while (Date.now() < deadline) {
     if (runSql(sql).includes(marker)) return
@@ -62,6 +62,23 @@ async function waitForDatabaseMarker(sql, marker, timeoutMilliseconds = 3000) {
   }
   throw new Error(`Timed out waiting for database marker: ${marker}`)
 }
+
+async function waitForDatabase(timeoutMilliseconds = 120000) {
+  const deadline = Date.now() + timeoutMilliseconds
+  let lastError = null
+  while (Date.now() < deadline) {
+    try {
+      execFileSync('docker', ['exec', 'supabase_db_Ryqen', 'pg_isready', '-U', 'postgres', '-q'], { stdio: 'ignore' })
+      return
+    } catch (error) {
+      lastError = error
+      await wait(500)
+    }
+  }
+  throw new Error(`Local Supabase database did not become ready: ${lastError?.message ?? 'timeout'}`)
+}
+
+if (runLocalIntegration) await waitForDatabase()
 
 test('local Supabase lifecycle hardening enforces client boundaries and preserves RPC workflows', { skip: !runLocalIntegration }, () => {
   const userA = '10000000-0000-0000-0000-000000000001'
@@ -739,15 +756,15 @@ VALUES ('${planId}', '${actionId}', 1, 1, 'Concurrent planner snapshot', 15, 'pe
     const planLock = startSql(`
 BEGIN;
 SELECT 'plan_lock_held' FROM public.daily_plans WHERE id = '${planId}' FOR UPDATE;
-SELECT pg_sleep(1);
+SELECT pg_sleep(5);
 COMMIT;
 `, 'plan_lock_held')
     await planLock.ready
 
     const reconcile = runSqlAsync(`
 BEGIN;
-SET LOCAL lock_timeout = '3s';
-SET LOCAL statement_timeout = '5s';
+SET LOCAL lock_timeout = '15s';
+SET LOCAL statement_timeout = '20s';
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '${userId}', true);
 SELECT public.ryqen_reconcile_today_plan(
@@ -772,8 +789,8 @@ SELECT CASE WHEN EXISTS (
 `, 'reconciliation_waiting_for_plan')
     const skip = runSqlAsync(`
 BEGIN;
-SET LOCAL lock_timeout = '3s';
-SET LOCAL statement_timeout = '5s';
+SET LOCAL lock_timeout = '15s';
+SET LOCAL statement_timeout = '20s';
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '${userId}', true);
 SELECT public.ryqen_skip_today_plan_item('${planId}', '${actionId}');

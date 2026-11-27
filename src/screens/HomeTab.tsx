@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker'
-import { ActivityIndicator, Alert, RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native'
+import { ActivityIndicator, RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native'
+import { showAlert } from '../lib/alerts'
 import { DailySummaryRow, EditModal, PickerColumn, StructuredWorkPlanSheet } from '../components'
 import { C, RANK_COLORS, T } from '../constants'
 import { availableTimeMinutesForTodayPreset, DEFAULT_CAPTURE_EFFORT, formatActionDueTiming, formatElapsedTime, formatEstimatedEffort, initialCustomDueDate, localDateForCapture, MAX_CAPTURE_ESTIMATED_MINUTES, shouldConfirmOldDueDate, type CaptureDueTiming, type CaptureEffort, type CaptureImportance, type Goal, type PlanItem, type PriorityAction, type Project, type TodayCapacity, type TodayEmptyState, type TodayTimePreset, type WorkCaptureInput } from '../domain'
@@ -603,7 +604,7 @@ export function HomeTab({ userId, userName, rank, onNavigateToTools }: HomeTabPr
     const [year, month, day] = customDueDate.split('-').map(Number)
     const formattedDate = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
       .format(new Date(year, month - 1, day))
-    Alert.alert(
+    showAlert(
       'Add overdue action?',
       `This action will be added as overdue.\nDue ${formattedDate}.`,
       [

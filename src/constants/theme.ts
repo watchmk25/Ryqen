@@ -6,6 +6,9 @@ export const C = {
   sep: '#38383A',
   accent: '#7C5CFC',
   accentDim: '#7C5CFC18',
+  // Filled buttons put white labels on the accent; this shade keeps that pair
+  // at 7.3:1 so the label clears AA and AAA, not just AA.
+  accentFilled: '#5A38CC',
   success: '#30D158',
   danger: '#FF453A',
   warning: '#FFD60A',

@@ -218,9 +218,10 @@ The table model below is inferred from application queries only; column types, p
 **Finding F8 — hydration UI can report a successful log after a failed insert**
 
 - **Path:** `src/components/WaterTracker.tsx`, `logWater` and `undoLast`.
-- **What it currently does:** Changes totals after unverified insert/delete operations. It does not reset `loading` in a `finally` block.
-- **Why it matters:** A failure can leave a permanently disabled control or a total that disagrees with persistent data.
+- **What it did:** Changed totals after unverified insert/delete operations and did not reset `loading` in a `finally` block.
+- **Why it matters:** A failure could leave a permanently disabled control or a total that disagreed with persistent data.
 - **Severity:** Medium
+- **Status:** Partially resolved. `WaterTracker` now calls `WaterLogService`; the owner-scoped `waterLogStore` surfaces every Supabase error, totals are re-read from stored rows after each insert/delete, failures show a user-facing message, loading is released in `finally`, and repeated taps are serialized. Inserts and deletes are confirmed by the rows PostgREST echoes back; a zero-row delete is reported as a notice rather than a success, and that notice says only that the database removed nothing (not that the entry is gone) and does not claim a refreshed total when the re-read failed; rows with `logged_at IS NULL` still count toward the total (they are undone only when nothing is timed). Remaining limitations, deliberately not claimed as fixed: `water_logs` has no idempotency key or unique constraint, so a request whose response is lost leaves the write ambiguous — the service says so and shows the refreshed total rather than retrying, but exactly-once is not guaranteed and a manual second tap can duplicate water; serialization covers one mounted component, so two devices can still race; unsupported activity levels use the default multiplier and a goal that does not compute to a finite positive number falls back to the 2500 ml default; and profile read failures keep the last loaded goal (or the 2500 ml default before any load) rather than a verified one. Covered by `tests/water-log-service.test.mjs`.
 
 **Finding F9 — profile image upload can leave stale files and is memory-heavy**
 

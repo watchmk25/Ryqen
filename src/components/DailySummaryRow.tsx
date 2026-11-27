@@ -28,7 +28,7 @@ export function DailySummaryRow({ userId, onWaterPress, onFocusPress }: { userId
   return (
     <View style={{ marginHorizontal: 20, marginBottom: 16, gap: 10 }}>
       <TouchableOpacity onPress={onWaterPress} style={{ backgroundColor: C.surface, borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-        <Text style={{ fontSize: 16 }}>💧</Text>
+        <Text aria-hidden style={{ fontSize: 16, color: C.t1 }}>💧</Text>
         <View style={{ flex: 1 }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 }}>
             <Text style={T.footnote}>Hydration</Text>
@@ -41,7 +41,7 @@ export function DailySummaryRow({ userId, onWaterPress, onFocusPress }: { userId
       </TouchableOpacity>
 
       <TouchableOpacity onPress={onFocusPress} style={{ backgroundColor: C.surface, borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-        <Text style={{ fontSize: 16 }}>🧘</Text>
+        <Text aria-hidden style={{ fontSize: 16, color: C.t1 }}>🧘</Text>
         <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'space-between' }}>
           <Text style={T.footnote}>Focus & Meditation</Text>
           <Text style={[T.caption1, { color: C.t1 }]}>{focusMin} min today</Text>

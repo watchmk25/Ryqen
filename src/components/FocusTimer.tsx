@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
-import { View, Text, TextInput, TouchableOpacity, Animated, Alert, StyleSheet } from 'react-native'
+import { View, Text, TextInput, TouchableOpacity, Animated, StyleSheet, Platform } from 'react-native'
+import { showAlert } from '../lib/alerts'
 import Svg, { Circle, Line } from 'react-native-svg'
 import * as Haptics from 'expo-haptics'
 import { useAudioPlayer } from 'expo-audio'
@@ -15,6 +16,31 @@ type FocusSessionResult = {
 }
 
 type FocusTimerProps = { userId: string; onSessionComplete: (result: FocusSessionResult) => void }
+
+const COMPLETION_SOUND_URL = 'https://actions.google.com/sounds/v1/alarms/medium_bell_ringing_near.ogg'
+
+// expo-audio has no web implementation, so the player is only created on native.
+function useCompletionSound() {
+  return Platform.OS === 'web' ? null : useAudioPlayer(COMPLETION_SOUND_URL)
+}
+
+// On web the completion bell plays through an HTML audio element. Browsers only
+// allow it once the user has interacted with the page, which starting the timer
+// already counts as; a blocked play is ignored rather than surfaced as an error.
+let webCompletionAudio: HTMLAudioElement | null = null
+
+function playWebCompletionSound() {
+  if (Platform.OS !== 'web' || typeof Audio === 'undefined') return
+  try {
+    webCompletionAudio = webCompletionAudio ?? new Audio(COMPLETION_SOUND_URL)
+    webCompletionAudio.currentTime = 0
+    void webCompletionAudio.play().catch(() => {})
+  } catch (e) { }
+}
+
+function stopWebCompletionSound() {
+  try { webCompletionAudio?.pause() } catch (e) { }
+}
 
 export function FocusTimer({ userId, onSessionComplete }: FocusTimerProps) {
   // Setup state
@@ -43,7 +69,7 @@ export function FocusTimer({ userId, onSessionComplete }: FocusTimerProps) {
   const endTimeRef = useRef<number>(0)
   const pausedRemainingRef = useRef<number>(0)
   const pulseAnim = useRef(new Animated.Value(1)).current
-  const completionSound = useAudioPlayer('https://actions.google.com/sounds/v1/alarms/medium_bell_ringing_near.ogg')
+  const completionSound = useCompletionSound()
   const originalTotalSeconds = useRef(0)
   const completionInFlightRef = useRef(false)
   const completionSessionIdRef = useRef<string | null>(null)
@@ -154,11 +180,12 @@ export function FocusTimer({ userId, onSessionComplete }: FocusTimerProps) {
 
       const result = { xpAwarded: data.xp_awarded, totalXp: data.total_xp }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
-      try { completionSound.seekTo(0); completionSound.play() } catch (e) { }
+      if (Platform.OS === 'web') playWebCompletionSound()
+      else try { completionSound?.seekTo(0); completionSound?.play() } catch (e) { }
       onSessionComplete(result)
       completionSessionIdRef.current = null
       loadHistory()
-      Alert.alert(
+      showAlert(
         sessionType === 'meditation' ? '🧘 Meditation Complete' : '🎯 Focus Session Complete',
         result.xpAwarded > 0
           ? `+${result.xpAwarded} XP earned. The System acknowledges your discipline.`
@@ -166,13 +193,14 @@ export function FocusTimer({ userId, onSessionComplete }: FocusTimerProps) {
         [{
           text: 'OK',
           onPress: () => {
-            try { completionSound.pause() } catch (e) { }
+            if (Platform.OS === 'web') stopWebCompletionSound()
+            else try { completionSound?.pause() } catch (e) { }
           }
         }]
       )
     } catch (error) {
       const detail = error instanceof Error ? `\n\n${error.message}` : ''
-      Alert.alert('Focus session needs attention', `We couldn't confirm the XP award. It may already be recorded.${detail}`)
+      showAlert('Focus session needs attention', `We couldn't confirm the XP award. It may already be recorded.${detail}`)
     } finally {
       completionInFlightRef.current = false
     }
@@ -232,7 +260,7 @@ export function FocusTimer({ userId, onSessionComplete }: FocusTimerProps) {
 
   async function deleteTimer() {
     if (!editingTimer) return
-    Alert.alert('Delete Timer', `Remove "${editingTimer.label}"?`, [
+    showAlert('Delete Timer', `Remove "${editingTimer.label}"?`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete', style: 'destructive', onPress: async () => {

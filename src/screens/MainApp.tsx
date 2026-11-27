@@ -94,8 +94,8 @@ export function MainApp() {
         <View style={{ flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.sep, paddingBottom: 4, paddingTop: 4, backgroundColor: C.bg }}>
           {tabs.map(t => (
             <TouchableOpacity key={t.id} style={{ flex: 1, alignItems: 'center', paddingVertical: 8, gap: 3 }} onPress={() => setActiveTab(t.id)}>
-              <Text style={{ fontSize: 22, color: activeTab === t.id ? C.accent : C.t3 }}>{t.icon}</Text>
-              <Text style={{ fontSize: 10, fontWeight: '500', color: activeTab === t.id ? C.accent : C.t3 }}>{t.label}</Text>
+              <Text style={{ fontSize: 22, color: activeTab === t.id ? C.accent : C.t2 }}>{t.icon}</Text>
+              <Text style={{ fontSize: 10, fontWeight: '500', color: activeTab === t.id ? C.accent : C.t2 }}>{t.label}</Text>
             </TouchableOpacity>
           ))}
         </View>
