@@ -3,11 +3,12 @@ import { execFileSync, spawn } from 'node:child_process'
 import test from 'node:test'
 
 const runLocalIntegration = process.env.RYQEN_RUN_LOCAL_SUPABASE_INTEGRATION === '1'
+const databaseContainer = process.env.RYQEN_LOCAL_SUPABASE_DB_CONTAINER ?? 'supabase_db_Ryqen'
 
 function runSql(sql) {
   return execFileSync(
     'docker',
-    ['exec', '-i', 'supabase_db_Ryqen', 'psql', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'],
+    ['exec', '-i', databaseContainer, 'psql', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'],
     { input: sql, encoding: 'utf8' },
   )
 }
@@ -20,7 +21,7 @@ function startSql(sql, readyMarker = null) {
     rejectReady = reject
   })
   const child = spawn('docker', [
-    'exec', '-i', 'supabase_db_Ryqen', 'psql', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1',
+    'exec', '-i', databaseContainer, 'psql', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1',
   ])
   let output = ''
   let readySeen = false
@@ -68,7 +69,7 @@ async function waitForDatabase(timeoutMilliseconds = 120000) {
   let lastError = null
   while (Date.now() < deadline) {
     try {
-      execFileSync('docker', ['exec', 'supabase_db_Ryqen', 'pg_isready', '-U', 'postgres', '-q'], { stdio: 'ignore' })
+      execFileSync('docker', ['exec', databaseContainer, 'pg_isready', '-U', 'postgres', '-q'], { stdio: 'ignore' })
       return
     } catch (error) {
       lastError = error
@@ -204,7 +205,7 @@ SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '${userA}', true);
 DO $$
 BEGIN
-  IF (public.ryqen_today_backend_contract() ->> 'contract_version')::integer <> 5 THEN
+  IF (public.ryqen_today_backend_contract() ->> 'contract_version')::integer IS DISTINCT FROM 5 THEN
     RAISE EXCEPTION 'Today backend contract returned an unexpected version';
   END IF;
 END;
@@ -317,18 +318,21 @@ BEGIN
   END;
   BEGIN
     PERFORM public.ryqen_capture_action(' ', 3::smallint, NULL::timestamptz, 30);
-    RAISE EXCEPTION 'invalid capture title unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'invalid capture title unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'A title is required to capture work' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM public.ryqen_capture_action('Invalid effort', 3::smallint, NULL::timestamptz, 0);
-    RAISE EXCEPTION 'invalid capture effort unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'invalid capture effort unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Estimated duration must be between 1 and 480 minutes' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM public.ryqen_capture_action('Time without date', 3::smallint, NULL::date, '09:00'::time, 30);
-    RAISE EXCEPTION 'time without date unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'time without date unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'A due time requires a due date' THEN RAISE; END IF;
   END;
 END;
 $$;
@@ -352,15 +356,16 @@ $$;
 SELECT public.ryqen_start_today_action('${planA}', '${actionA}');
 DO $$
 BEGIN
-  IF (SELECT status FROM public.actions WHERE id = '${actionA}') <> 'in_progress'
-    OR (SELECT status FROM public.plan_items WHERE id = '${itemA}') <> 'in_progress'
+  IF (SELECT status FROM public.actions WHERE id = '${actionA}') IS DISTINCT FROM 'in_progress'
+    OR (SELECT status FROM public.plan_items WHERE id = '${itemA}') IS DISTINCT FROM 'in_progress'
     OR (SELECT count(*) FROM public.activities WHERE action_id = '${actionA}') <> 2 THEN
     RAISE EXCEPTION 'Start RPC did not atomically create the expected lifecycle state';
   END IF;
   BEGIN
     PERFORM public.ryqen_start_today_action('${planA}', '${actionA}');
-    RAISE EXCEPTION 'invalid repeat Start unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'invalid repeat Start unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Start requires a pending action and pending plan item' THEN RAISE; END IF;
   END;
   IF (SELECT count(*) FROM public.activities WHERE action_id = '${actionA}') <> 2 THEN
     RAISE EXCEPTION 'failed Start created duplicate activity';
@@ -374,19 +379,20 @@ SELECT set_config('request.jwt.claim.sub', '${userA}', true);
 SELECT public.ryqen_pause_today_action('${planA}', '${actionA}');
 DO $$
 BEGIN
-  IF (SELECT status FROM public.actions WHERE id = '${actionA}') <> 'paused'
-    OR (SELECT status FROM public.plan_items WHERE id = '${itemA}') <> 'paused'
-    OR (SELECT accumulated_active_seconds FROM public.actions WHERE id = '${actionA}') <> 120
+  IF (SELECT status FROM public.actions WHERE id = '${actionA}') IS DISTINCT FROM 'paused'
+    OR (SELECT status FROM public.plan_items WHERE id = '${itemA}') IS DISTINCT FROM 'paused'
+    OR (SELECT accumulated_active_seconds FROM public.actions WHERE id = '${actionA}') IS DISTINCT FROM 120
     OR (SELECT started_at FROM public.actions WHERE id = '${actionA}') IS NOT NULL
     OR (SELECT count(*) FROM public.activities WHERE action_id = '${actionA}' AND type = 'action_paused') <> 1 THEN
     RAISE EXCEPTION 'Pause RPC did not atomically create the expected lifecycle state';
   END IF;
   BEGIN
     PERFORM public.ryqen_pause_today_action('${planA}', '${actionA}');
-    RAISE EXCEPTION 'invalid repeat Pause unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'invalid repeat Pause unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Pause requires an in-progress action and plan item' THEN RAISE; END IF;
   END;
-  IF (SELECT accumulated_active_seconds FROM public.actions WHERE id = '${actionA}') <> 120 THEN
+  IF (SELECT accumulated_active_seconds FROM public.actions WHERE id = '${actionA}') IS DISTINCT FROM 120 THEN
     RAISE EXCEPTION 'repeat Pause double-counted active time';
   END IF;
 END;
@@ -394,16 +400,17 @@ $$;
 SELECT public.ryqen_resume_today_action('${planA}', '${actionA}');
 DO $$
 BEGIN
-  IF (SELECT status FROM public.actions WHERE id = '${actionA}') <> 'in_progress'
-    OR (SELECT status FROM public.plan_items WHERE id = '${itemA}') <> 'in_progress'
+  IF (SELECT status FROM public.actions WHERE id = '${actionA}') IS DISTINCT FROM 'in_progress'
+    OR (SELECT status FROM public.plan_items WHERE id = '${itemA}') IS DISTINCT FROM 'in_progress'
     OR (SELECT started_at FROM public.actions WHERE id = '${actionA}') IS NULL
     OR (SELECT count(*) FROM public.activities WHERE action_id = '${actionA}' AND type = 'action_resumed') <> 1 THEN
     RAISE EXCEPTION 'Resume RPC did not atomically create the expected lifecycle state';
   END IF;
   BEGIN
     PERFORM public.ryqen_resume_today_action('${planA}', '${actionA}');
-    RAISE EXCEPTION 'invalid repeat Resume unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'invalid repeat Resume unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Resume requires a paused action and plan item' THEN RAISE; END IF;
   END;
 END;
 $$;
@@ -414,10 +421,10 @@ SELECT set_config('request.jwt.claim.sub', '${userA}', true);
 SELECT public.ryqen_complete_today_action('${planA}', '${actionA}');
 DO $$
 BEGIN
-  IF (SELECT accumulated_active_seconds FROM public.actions WHERE id = '${actionA}') <> 180
+  IF (SELECT accumulated_active_seconds FROM public.actions WHERE id = '${actionA}') IS DISTINCT FROM 180
     OR (SELECT started_at FROM public.actions WHERE id = '${actionA}') IS NOT NULL
     OR (SELECT metadata FROM public.activities WHERE action_id = '${actionA}' AND type = 'action_completed')
-      <> jsonb_build_object('plan_item_id', '${itemA}'::uuid, 'target_minutes', 15, 'active_seconds', 180, 'delta_seconds', -720) THEN
+      IS DISTINCT FROM jsonb_build_object('plan_item_id', '${itemA}'::uuid, 'target_minutes', 15, 'active_seconds', 180, 'delta_seconds', -720) THEN
     RAISE EXCEPTION 'Complete did not persist authoritative timing metadata';
   END IF;
 END;
@@ -432,11 +439,11 @@ DO $$
 DECLARE
   v_metadata jsonb;
 BEGIN
-  SELECT metadata INTO v_metadata
+  SELECT metadata INTO STRICT v_metadata
   FROM public.activities
   WHERE action_id = '${actionNoTarget}' AND type = 'action_completed';
 
-  IF v_metadata <> jsonb_build_object('plan_item_id', '${itemNoTarget}'::uuid, 'active_seconds', 120)
+  IF v_metadata IS DISTINCT FROM jsonb_build_object('plan_item_id', '${itemNoTarget}'::uuid, 'active_seconds', 120)
     OR v_metadata ? 'target_minutes'
     OR v_metadata ? 'delta_seconds' THEN
     RAISE EXCEPTION 'Complete fabricated timing target metadata';
@@ -449,16 +456,17 @@ SELECT public.ryqen_pause_today_action('${planA}', '${actionPause}');
 SELECT public.ryqen_cancel_action('${actionCancelPending}', '${planA}');
 DO $$
 BEGIN
-  IF (SELECT status FROM public.actions WHERE id = '${actionCancelPending}') <> 'cancelled'
+  IF (SELECT status FROM public.actions WHERE id = '${actionCancelPending}') IS DISTINCT FROM 'cancelled'
     OR (SELECT cancelled_at FROM public.actions WHERE id = '${actionCancelPending}') IS NULL
-    OR (SELECT status FROM public.plan_items WHERE id = '${itemCancelPending}') <> 'cancelled'
+    OR (SELECT status FROM public.plan_items WHERE id = '${itemCancelPending}') IS DISTINCT FROM 'cancelled'
     OR (SELECT count(*) FROM public.activities WHERE action_id = '${actionCancelPending}' AND type = 'action_cancelled') <> 1 THEN
     RAISE EXCEPTION 'Cancel RPC did not atomically cancel pending work';
   END IF;
   BEGIN
     PERFORM public.ryqen_cancel_action('${actionCancelPending}', '${planA}');
-    RAISE EXCEPTION 'repeat Cancel unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'repeat Cancel unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Cancel requires a pending, in-progress, paused, or deferred action' THEN RAISE; END IF;
   END;
   IF (SELECT count(*) FROM public.activities WHERE action_id = '${actionCancelPending}' AND type = 'action_cancelled') <> 1 THEN
     RAISE EXCEPTION 'repeat Cancel created duplicate activity';
@@ -468,15 +476,16 @@ $$;
 SELECT public.ryqen_restore_cancelled_action('${actionCancelPending}');
 DO $$
 BEGIN
-  IF (SELECT status FROM public.actions WHERE id = '${actionCancelPending}') <> 'pending'
+  IF (SELECT status FROM public.actions WHERE id = '${actionCancelPending}') IS DISTINCT FROM 'pending'
     OR (SELECT cancelled_at FROM public.actions WHERE id = '${actionCancelPending}') IS NOT NULL
     OR (SELECT count(*) FROM public.activities WHERE action_id = '${actionCancelPending}' AND type = 'action_restored') <> 1 THEN
     RAISE EXCEPTION 'Restore did not preserve the Action';
   END IF;
   BEGIN
     PERFORM public.ryqen_restore_cancelled_action('${actionCancelledExpired}');
-    RAISE EXCEPTION 'expired cancelled Action was restored';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'expired cancelled Action was restored' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Cancelled action restore window has expired' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM public.ryqen_cancel_action('${actionB}', '${planB}');
@@ -493,10 +502,10 @@ $$;
 SELECT public.ryqen_cancel_action('${actionCancelActive}', '${planA}');
 DO $$
 BEGIN
-  IF (SELECT status FROM public.actions WHERE id = '${actionCancelActive}') <> 'cancelled'
+  IF (SELECT status FROM public.actions WHERE id = '${actionCancelActive}') IS DISTINCT FROM 'cancelled'
     OR (SELECT started_at FROM public.actions WHERE id = '${actionCancelActive}') IS NOT NULL
-    OR (SELECT accumulated_active_seconds FROM public.actions WHERE id = '${actionCancelActive}') < 60
-    OR (SELECT status FROM public.plan_items WHERE id = '${itemCancelActive}') <> 'cancelled'
+    OR NOT EXISTS (SELECT 1 FROM public.actions WHERE id = '${actionCancelActive}' AND accumulated_active_seconds >= 60)
+    OR (SELECT status FROM public.plan_items WHERE id = '${itemCancelActive}') IS DISTINCT FROM 'cancelled'
     OR (SELECT count(*) FROM public.activities WHERE action_id = '${actionCancelActive}' AND type = 'action_cancelled') <> 1 THEN
     RAISE EXCEPTION 'Cancel did not flush active time atomically';
   END IF;
@@ -509,16 +518,18 @@ BEGIN
       '${planA}', current_date,
       jsonb_build_array(jsonb_build_object('action_id', '${actionA}', 'position', 1, 'priority_score', 1, 'rationale', 'Invalid', 'estimated_minutes', 15))
     );
-    RAISE EXCEPTION 'completed Action reconciliation unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'completed Action reconciliation unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Planner action is not eligible for a pending plan item' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM public.ryqen_reconcile_today_plan(
       '${planA}', current_date,
       jsonb_build_array(jsonb_build_object('action_id', '${actionDefer}', 'position', 1, 'priority_score', 1, 'rationale', 'Invalid', 'estimated_minutes', 15))
     );
-    RAISE EXCEPTION 'deferred Action reconciliation unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'deferred Action reconciliation unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Planner action is not eligible for a pending plan item' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM public.ryqen_reconcile_today_plan(
@@ -533,24 +544,27 @@ BEGIN
       '${planA}', current_date,
       jsonb_build_array(jsonb_build_object('action_id', '${blockedTaskAction}', 'position', 1, 'priority_score', 1, 'rationale', 'Invalid', 'estimated_minutes', 15))
     );
-    RAISE EXCEPTION 'blocked Task reconciliation unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'blocked Task reconciliation unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Planner action is not eligible for a pending plan item' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM public.ryqen_reconcile_today_plan(
       '${planA}', current_date,
       jsonb_build_array(jsonb_build_object('action_id', '${pausedProjectAction}', 'position', 1, 'priority_score', 1, 'rationale', 'Invalid', 'estimated_minutes', 15))
     );
-    RAISE EXCEPTION 'paused Project reconciliation unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'paused Project reconciliation unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Planner action is not eligible for a pending plan item' THEN RAISE; END IF;
   END;
   BEGIN
     PERFORM public.ryqen_reconcile_today_plan(
       '${planA}', current_date,
       jsonb_build_array(jsonb_build_object('action_id', '${pausedGoalAction}', 'position', 1, 'priority_score', 1, 'rationale', 'Invalid', 'estimated_minutes', 15))
     );
-    RAISE EXCEPTION 'paused Goal reconciliation unexpectedly succeeded';
-  EXCEPTION WHEN raise_exception THEN NULL;
+    RAISE EXCEPTION 'paused Goal reconciliation unexpectedly succeeded' USING ERRCODE = 'P0004';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Planner action is not eligible for a pending plan item' THEN RAISE; END IF;
   END;
   IF EXISTS (
     SELECT 1 FROM public.plan_items
@@ -578,13 +592,13 @@ SELECT public.ryqen_reconcile_today_plan(
 );
 DO $$
 BEGIN
-  IF (SELECT status FROM public.plan_items WHERE id = '${itemReconsider}') <> 'pending'
-    OR (SELECT status FROM public.plan_items WHERE id = '${itemReplace}') <> 'replaced'
-    OR (SELECT status FROM public.plan_items WHERE id = '${itemA}') <> 'completed'
-    OR (SELECT status FROM public.plan_items WHERE id = '${itemSkip}') <> 'skipped'
-    OR (SELECT status FROM public.actions WHERE id = '${actionSkip}') <> 'pending'
-    OR (SELECT status FROM public.actions WHERE id = '${actionPause}') <> 'paused'
-    OR (SELECT status FROM public.plan_items WHERE id = '${itemPause}') <> 'paused'
+  IF (SELECT status FROM public.plan_items WHERE id = '${itemReconsider}') IS DISTINCT FROM 'pending'
+    OR (SELECT status FROM public.plan_items WHERE id = '${itemReplace}') IS DISTINCT FROM 'replaced'
+    OR (SELECT status FROM public.plan_items WHERE id = '${itemA}') IS DISTINCT FROM 'completed'
+    OR (SELECT status FROM public.plan_items WHERE id = '${itemSkip}') IS DISTINCT FROM 'skipped'
+    OR (SELECT status FROM public.actions WHERE id = '${actionSkip}') IS DISTINCT FROM 'pending'
+    OR (SELECT status FROM public.actions WHERE id = '${actionPause}') IS DISTINCT FROM 'paused'
+    OR (SELECT status FROM public.plan_items WHERE id = '${itemPause}') IS DISTINCT FROM 'paused'
     OR (SELECT count(*) FROM public.actions WHERE title = 'Captured safely' AND user_id = '${userA}' AND status = 'pending') <> 1 THEN
     RAISE EXCEPTION 'RPC lifecycle or planner reconciliation invariant failed';
   END IF;
@@ -612,7 +626,7 @@ SELECT public.ryqen_reconcile_today_plan(
 );
 DO $$
 BEGIN
-  IF (SELECT status FROM public.plan_items WHERE id = '${itemReplace}') <> 'pending' THEN
+  IF (SELECT status FROM public.plan_items WHERE id = '${itemReplace}') IS DISTINCT FROM 'pending' THEN
     RAISE EXCEPTION 'valid replaced Plan Item was not restored to pending';
   END IF;
 END;
@@ -620,9 +634,9 @@ $$;
 SELECT public.ryqen_complete_today_action('${historicalPlan}', '${overnightAction}');
 DO $$
 BEGIN
-  IF (SELECT status FROM public.actions WHERE id = '${overnightAction}') <> 'completed'
-    OR (SELECT status FROM public.plan_items WHERE id = '${overnightItem}') <> 'completed'
-    OR (SELECT plan_date FROM public.daily_plans WHERE id = '${historicalPlan}') <> current_date - 1 THEN
+  IF (SELECT status FROM public.actions WHERE id = '${overnightAction}') IS DISTINCT FROM 'completed'
+    OR (SELECT status FROM public.plan_items WHERE id = '${overnightItem}') IS DISTINCT FROM 'completed'
+    OR (SELECT plan_date FROM public.daily_plans WHERE id = '${historicalPlan}') IS DISTINCT FROM current_date - 1 THEN
     RAISE EXCEPTION 'cross-day historical lifecycle anchor was not preserved';
   END IF;
 END;
@@ -633,7 +647,7 @@ SELECT public.ryqen_reconcile_today_plan(
 );
 DO $$
 BEGIN
-  IF (SELECT status FROM public.plan_items WHERE id = '${itemCancelPending}') <> 'pending' THEN
+  IF (SELECT status FROM public.plan_items WHERE id = '${itemCancelPending}') IS DISTINCT FROM 'pending' THEN
     RAISE EXCEPTION 'Restore did not reconcile its valid cancelled snapshot back to pending';
   END IF;
 END;
@@ -729,6 +743,9 @@ test('local Supabase reconciliation and lifecycle mutations share the Action →
   const planId = '20000000-0000-0000-0000-000000000010'
   const actionId = '30000000-0000-0000-0000-000000000010'
 
+  // These sessions can run on opposite sides of midnight.
+  const planDate = '2026-01-15'
+
   const cleanup = () => runSql(`
 DELETE FROM public.daily_plans WHERE id = '${planId}';
 DELETE FROM public.actions WHERE id = '${actionId}';
@@ -741,7 +758,7 @@ DELETE FROM auth.users WHERE id = '${userId}';
 INSERT INTO auth.users (id, aud, role, email, encrypted_password, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
 VALUES ('${userId}', 'authenticated', 'authenticated', 'lock-order@example.test', 'not-used', '{}'::jsonb, '{}'::jsonb, now(), now());
 INSERT INTO public.daily_plans (id, user_id, plan_date, status, context_snapshot, generated_at)
-VALUES ('${planId}', '${userId}', current_date, 'active', '{}'::jsonb, now());
+VALUES ('${planId}', '${userId}', DATE '${planDate}', 'active', '{}'::jsonb, now());
 INSERT INTO public.actions (id, user_id, title, status, importance, estimated_minutes)
 VALUES ('${actionId}', '${userId}', 'Concurrent lifecycle work', 'pending', 3, 15);
 INSERT INTO public.plan_items (daily_plan_id, action_id, position, priority_score, rationale, estimated_minutes, status)
@@ -768,7 +785,7 @@ SET LOCAL statement_timeout = '20s';
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '${userId}', true);
 SELECT public.ryqen_reconcile_today_plan(
-  '${planId}', current_date,
+  '${planId}', DATE '${planDate}',
   jsonb_build_array(jsonb_build_object(
     'action_id', '${actionId}',
     'position', 1,

@@ -3,11 +3,12 @@ import { execFileSync, spawn } from 'node:child_process'
 import test from 'node:test'
 
 const runLocalIntegration = process.env.RYQEN_RUN_LOCAL_SUPABASE_INTEGRATION === '1'
+const databaseContainer = process.env.RYQEN_LOCAL_SUPABASE_DB_CONTAINER ?? 'supabase_db_Ryqen'
 
 function runSql(sql) {
   return execFileSync(
     'docker',
-    ['exec', '-i', 'supabase_db_Ryqen', 'psql', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'],
+    ['exec', '-i', databaseContainer, 'psql', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'],
     { input: sql, encoding: 'utf8' },
   )
 }
@@ -15,7 +16,7 @@ function runSql(sql) {
 function runSqlAsync(sql) {
   return new Promise((resolve, reject) => {
     const child = spawn('docker', [
-      'exec', '-i', 'supabase_db_Ryqen', 'psql', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1',
+      'exec', '-i', databaseContainer, 'psql', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1',
     ])
     let output = ''
     child.stdout.on('data', (chunk) => { output += chunk.toString() })
@@ -34,7 +35,7 @@ async function waitForDatabase(timeoutMilliseconds = 120000) {
   let lastError = null
   while (Date.now() < deadline) {
     try {
-      execFileSync('docker', ['exec', 'supabase_db_Ryqen', 'pg_isready', '-U', 'postgres', '-q'], { stdio: 'ignore' })
+      execFileSync('docker', ['exec', databaseContainer, 'pg_isready', '-U', 'postgres', '-q'], { stdio: 'ignore' })
       return
     } catch (error) {
       lastError = error
