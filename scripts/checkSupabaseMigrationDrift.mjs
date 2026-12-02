@@ -1,6 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
+import { readdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { compareSupabaseMigrationHistories } from './supabaseMigrationDrift.mjs'
@@ -118,26 +117,7 @@ function canConnect(databaseUrl) {
   })
 }
 
-function cacheFile(databaseUrl) {
-  try {
-    const ref = new URL(databaseUrl).hostname.split('.')[1] ?? 'project'
-    return path.join(os.tmpdir(), `ryqen-pooler-${ref}.txt`)
-  } catch {
-    return null
-  }
-}
-
 async function resolvePooler(databaseUrl) {
-  const cached = cacheFile(databaseUrl)
-  if (cached) {
-    try {
-      const remembered = readFileSync(cached, 'utf8').trim()
-      if (remembered && await canConnect(remembered)) return remembered
-    } catch {
-      // no cached pooler yet
-    }
-  }
-
   const candidates = poolerCandidates(databaseUrl)
   for (let index = 0; index < candidates.length; index += 8) {
     const batch = candidates.slice(index, index + 8)
@@ -146,16 +126,7 @@ async function resolvePooler(databaseUrl) {
       ok: await canConnect(candidate),
     })))
     const hit = reachable.find((entry) => entry.ok)
-    if (hit) {
-      if (cached) {
-        try {
-          writeFileSync(cached, `${hit.candidate}\n`)
-        } catch {
-          // caching is an optimisation only
-        }
-      }
-      return hit.candidate
-    }
+    if (hit) return hit.candidate
   }
 
   return null
